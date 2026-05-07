@@ -1,0 +1,152 @@
+#+startup: beamer
+#+options: H:2 num:t toc:nil \n:nil @:t ::t |:t ^:t -:tf:t *:t <:t
+#+latex_class: beamer
+#+LATEX_HEADER: \usepackage{ctex}
+#+LATEX_HEADER: \usepackage{tikz}
+#+LATEX_HEADER: \usepackage{svg}
+#+LATEX_HEADER: \usetikzlibrary{positioning,arrows.meta,shapes.geometric}
+#+LATEX_HEADER: \AtBeginSection[]{\begin{frame}<beamer>\frametitle{Topic}\tableofcontents[currentsection]\end{frame}}
+#+columns: %45ITEM %10BEAMER_env(Env) %10BEAMER_act(Act) %4BEAMER_col(Col) %8BEAMER_opt(Opt)
+#+beamer_theme: default
+#+beamer_color_theme:
+#+beamer_font_theme:
+#+beamer_inner_theme:
+#+beamer_outer_theme:
+#+beamer_header:
+
+#+TITLE: openRuyi 基础设施介绍
+#+AUTHOR: zhengjunjie@iscas.ac.cn
+#+LaTeX_HEADER: \institute[short name]{ISRC ISCAS}
+* 总览图                                                             
+
+#+ATTR_LATEX: :width 1.1\textwidth
+[[file:jg.drawio-1.pdf]]
+#+begin_center
+总览图
+#+end_center
+
+* monorepo
+** 目录结构                                                         :B_block:
+:PROPERTIES:
+:BEAMER_env: block
+:END:
+
+https://github.com/openRuyi-Project/openRuyi/
+
+#+begin_src text
+  openRuyi/
+    .git/
+    .pre-commit-config.yaml
+     scripts/
+     SPECS/
+        foot/
+          foot.spec
+          2000-xxxxx.patch
+          abc.sysusers
+        bbb/
+          bbb.spec
+     LICENSES/
+     REUSE.toml
+#+end_src
+
+SPECS/ 下面一个目录就是一个包
+目录，包名字和 spec 文件名字，一一对应
+
+* CI
+
+** 本地
+使用了 pre-commit[fn:1] 提前检查各种打包格式问题
+
+因为开发者的环境不一定是 openruyi, 所以在 pre-commit 中只使用了快速的静态检查，只需 python 就能执行，不依赖 rpm
+
+- 检查格式
+- 强制要求的宏的使用
+- 禁止使用的宏
+- 行尾空格
+- license 信息
+- ...
+
+** 远端
+
+使用 pbuild[fn:2] 在 action 中编译包
+
+*** 优点
+- 按依赖关系批量编译， 比纯 rpmbuild 接近 obs 构建顺序
+- PR 修改时可以复用之前产物，只构建新修改所影响的部分包
+- 减少无意义的 obs 构建任务
+
+*** 缺点
+- 不能替代 obs 作为正式构建结果，需要额外同步相关配置
+- 并不能直接利用上最新 obs 构建完成、尚未公开的软件包
+- 功能支持和 OBS 并不完全一致，部分功能只在 obs 支持
+
+* action sync
+
+** 
+
+pr 审阅完成、CI 各种检查完毕后 rebase 合并，github action 会在推送事件中使用一个单独的 obs user 创建或触发 OBS openruyi project 中对应包
+
+#+ATTR_LATEX: :options fontsize=\tiny
+#+begin_src xml
+  <services>
+      <service name="obs_scm" mode="trylocal">
+        <param name="scm">git</param>
+        <param name="url">https://github.com/openRuyi-project/openruyi/</param>
+        <param name="revision">main</param>
+        <param name="exclude">*</param>
+        <param name="extract">SPECS/ceph/*</param>
+      </service>
+    <service name="download_assets" mode="trylocal"></service>
+  </services>
+#+end_src
+
+触发 OBS 运行 =_service=[fn:3] 并将打包代码下载下来, =download_assets= service 会根据 spec 中的 =#!RemoteAsset= 注释对上游源码进行下载[fn:4]并且 sha256 校验
+
+
+* obs
+** obs                                                            :B_example:
+:PROPERTIES:
+:BEAMER_env: example
+:END:
+
+OBS 本身使用 ansible + docker 进行部署, 各个组件分布在 6 个容器，worker 运行在各个不同的构建机器的 docker 中
+
+负责把所有软件包在 openruyi project[fn:5] 进行编译构建，并使用 kiwi-ng/mkosi 制作出最新 ISO/OCI/rootfs 等产物
+
+构建完成后将构建相关消息推送[fn:6]到 RabbitMQ, 提供给后面处理
+
+* 通知
+** 
+
+从 RabbitMQ 获取相关信息并通过 websocket 实时显示在内部查看网页上
+
+构建完成的仓库使用 =dnf reposync= 从 =repo.build.openruyi.cn= 同步到 https://boat.openruyi.cn/unstable/ 提供测试
+
+* 未来实现
+
+** 未来实现
+
+- 完善通知系统
+- 构建日志存档并分析
+- 自动提交升级包
+- cve 告警
+- ...
+
+* Footnotes
+
+[fn:1]https://pre-commit.com
+
+[fn:2]https://opensuse.github.io/obs-build/pbuild.html
+
+# [fn:3]https://www.softwareheritage.org/
+
+[fn:3] 之前尝试过使用 OBS 的 scmsync 模式进行同步，但 obs 并不支持直接在前端触发 scmsync 同步，不方便其他人直接在 OBS 上直接 branch 并修改，并且 project 级别的 scmsync 前端不支持直接查看一个包的详细信息, 最后作罢
+
+[fn:4]目前这里下载做了一层缓存，减少网络波动的影响，后续会根据需要做一下从 vcs/sha256 等信息自动从 SWH 找回上游消失源码的支持
+
+[fn:5]https://build.openruyi.cn/project/show/openruyi
+
+[fn:6]https://openbuildservice.org/help/manuals/obs-admin-guide/obs-cha-administration#message-bus
+# Local Variables:
+# org-latex-listings: engraved
+# End:
